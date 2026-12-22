@@ -13,6 +13,16 @@ where your tokens went. It covers agents you use from a desktop app, a CLI or an
 
 The tray icon fills up with your most used limit. Click it to open the panel.
 
+<p>
+  <img src="docs/screenshots/limits.png" width="32%" alt="Limits tab: session and weekly limits for Claude, Codex and Antigravity, with reset times">
+  <img src="docs/screenshots/usage.png" width="32%" alt="Usage tab: tokens over 7 days, stacked by agent">
+  <img src="docs/screenshots/lifetime.png" width="32%" alt="Lifetime tab: total tokens, daily chart, busiest day and daily average">
+</p>
+<p>
+  <img src="docs/screenshots/share.png" width="32%" alt="Share as image: preview with Copy image and Save to Downloads buttons">
+  <img src="docs/screenshots/settings.png" width="32%" alt="Settings: start at sign-in, low limit alerts, and show what is left">
+</p>
+
 ## Supported agents
 
 | Agent | Live limits | Token history | Tested with |
