@@ -23,6 +23,23 @@ The tray icon fills up with your most used limit. Click it to open the panel.
   <img src="docs/screenshots/settings.png" width="32%" alt="Settings: start at sign-in, low limit alerts, and show what is left">
 </p>
 
+## Install
+
+**Windows only for now. Linux and macOS are coming soon.**
+
+Download the setup file from the [latest release](https://github.com/d22dev/LLMUsage/releases/latest)
+and run it.
+
+The app is not code signed, so Windows may show a security prompt such as "Windows protected your
+PC" with an unknown publisher. If it does, choose **More info**, then **Run anyway**.
+
+To check your download first, run this in PowerShell and compare the result with the SHA-256 hash
+listed on the release:
+
+```powershell
+Get-FileHash .\LLM-Usage_0.1.0_x64-setup.exe
+```
+
 ## Supported agents
 
 | Agent | Live limits | Token history | Tested with |
@@ -79,7 +96,8 @@ To add an agent, add its file to one or both folders, call it from that folder's
 
 ## Linux and macOS
 
-The code is shared and the bundle targets are set, but neither has been built or run yet. Known work:
+Coming soon. Only Windows is supported right now. The code is shared and the bundle targets are set,
+but neither has been built or run yet. Known work:
 
 - **macOS**: Claude Code keeps its sign-in in the Keychain, which is not read yet.
 - **Linux**: tray icons send no click events, so the panel opens from the tray menu.
