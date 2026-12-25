@@ -6,8 +6,11 @@ where your tokens went. It covers agents you use from a desktop app, a CLI or an
 - **Limits**: every session, weekly and per-model limit, its reset time, and a warning when your
   current pace would run out first. Notifies you at 30% and 10% left.
 - **Usage**: tokens per day, split by agent, by where you ran it (desktop, CLI, VS Code and so on)
-  and by model.
-- **Lifetime**: the same for everything collected so far, with your busiest day and daily average.
+  and by model, plus your time worked with agents.
+- **Time worked** comes only from your agents' model calls, so a computer left on with nothing
+  running adds none. A pause of more than 10 minutes counts for nothing, and agents running at the
+  same time count once.
+- **Lifetime**: the same for everything collected so far, with your total time worked, busiest day and daily average.
   **Share as image** turns it into a picture to copy or save. It holds totals, agent names and your
   top model, nothing else.
 
@@ -37,7 +40,7 @@ To check your download first, run this in PowerShell and compare the result with
 listed on the release:
 
 ```powershell
-Get-FileHash .\LLM-Usage_0.1.0_x64-setup.exe
+Get-FileHash .\LLM-Usage_0.2.0_x64-setup.exe
 ```
 
 ## Supported agents

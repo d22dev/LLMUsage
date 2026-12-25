@@ -38,7 +38,7 @@ pub fn collect(store: &mut Store) -> Vec<String> {
         .collect()
 }
 
-pub use codex::RATE_LIMITS_KEY as CODEX_RATE_LIMITS_KEY;
+pub use codex::logged_limits_key as codex_logged_limits_key;
 
 /// Every file under `root` with one of these extensions.
 fn files(root: &Path, extensions: &[&str]) -> Vec<PathBuf> {
@@ -66,15 +66,34 @@ fn stat(path: &Path) -> Option<(u64, i64)> {
 fn scan_jsonl<S: Default + Serialize + DeserializeOwned>(
     store: &mut Store,
     path: &Path,
-    mut on_line: impl FnMut(&mut S, &[u8], &mut Vec<Event>),
+    on_line: impl FnMut(&mut S, &[u8], &mut Vec<Event>),
 ) -> Result<()> {
+    match read_jsonl(store, path, on_line)? {
+        Some(read) => store.commit_file(&read.path, &read.file, &read.events),
+        None => Ok(()),
+    }
+}
+
+/// What `read_jsonl` found, for the caller to save.
+struct Read {
+    path: String,
+    file: FileState,
+    events: Vec<Event>,
+}
+
+/// Like `scan_jsonl`, but returns what it read instead of saving it. `None` means nothing changed.
+fn read_jsonl<S: Default + Serialize + DeserializeOwned>(
+    store: &Store,
+    path: &Path,
+    mut on_line: impl FnMut(&mut S, &[u8], &mut Vec<Event>),
+) -> Result<Option<Read>> {
     let Some((size, mtime_ms)) = stat(path) else {
-        return Ok(()); // The agent pruned it between listing and reading.
+        return Ok(None); // The agent pruned it between listing and reading.
     };
     let key = path.to_string_lossy();
     let previous = store.file_state(&key)?.unwrap_or_default();
     if (previous.size, previous.mtime_ms) == (size, mtime_ms) {
-        return Ok(());
+        return Ok(None);
     }
     let (mut offset, mut state) = if size < previous.offset {
         (0, S::default())
@@ -85,7 +104,7 @@ fn scan_jsonl<S: Default + Serialize + DeserializeOwned>(
         )
     };
     let Ok(mut file) = File::open(path) else {
-        return Ok(()); // Locked by the agent; the unchanged state makes the next scan retry.
+        return Ok(None); // Locked by the agent; the unchanged state makes the next scan retry.
     };
     file.seek(SeekFrom::Start(offset))?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
@@ -100,13 +119,13 @@ fn scan_jsonl<S: Default + Serialize + DeserializeOwned>(
         offset += read as u64;
         on_line(&mut state, &line, &mut events);
     }
-    let file_state = FileState {
+    let file = FileState {
         size,
         mtime_ms,
         offset,
         state: serde_json::to_string(&state)?,
     };
-    store.commit_file(&key, &file_state, &events)
+    Ok(Some(Read { path: key.into_owned(), file, events }))
 }
 
 /// Runs `read` on a file that has to be parsed whole, only when it (or a SQLite file's write-ahead

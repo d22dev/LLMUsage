@@ -116,6 +116,18 @@ h2 { font-size: 14px; font-weight: 600; display: flex; align-items: center; }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; }
 dt { font-size: 12px; color: var(--ink-2); }
 dd { margin: 0; font-size: 16px; font-weight: 600; }
+.explained { position: relative; }
+.info { display: inline-flex; vertical-align: middle; margin-left: 2px; }
+.info-button { display: grid; place-items: center; width: 24px; height: 24px; margin: -6px 0; color: var(--ink-2); border-radius: 6px; }
+.info-button:hover { color: var(--ink); }
+.info-button svg { width: 14px; height: 14px; }
+.info-tip {
+  /* As wide as the stat's own column, so it never reaches past the window's edge. */
+  position: absolute; bottom: calc(100% + 4px); left: 0; right: 0; z-index: 1; padding: 6px 9px;
+  font-size: 12px; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 8px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18); visibility: hidden;
+}
+.info:hover .info-tip, .info-button:focus-visible + .info-tip { visibility: visible; }
 .chart { display: grid; gap: 10px; margin-top: 8px; }
 .group { display: grid; gap: 3px; }
 .group .pair:not(.strong) { padding-left: 16px; color: var(--ink-2); }

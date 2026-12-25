@@ -68,6 +68,8 @@ fn read(path: &Path, surface: &str, mtime_ms: i64) -> Result<Vec<Event>> {
             surface: surface.to_owned(),
             model: call.model,
             ts_ms: last_ts.unwrap_or(mtime_ms),
+            // A generation without its own step time borrows the last one, or the file's.
+            timed: ts.is_some(),
             input: call.input,
             cache_read: call.cache_read,
             cache_write: call.cache_write,

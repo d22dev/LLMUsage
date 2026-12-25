@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   type Limit, type Provider, type Snapshot, type UsageRow,
-  collected, compact, dayLabel, duration, lastDays, monthLabel, runsOutIn, sum, tokens, totals,
+  buckets, collected, compact, dayLabel, duration, elapsed, lastDays, monthLabel, period, runsOutIn, sum, tokens, totals,
 } from "./data";
 import { drawShare, toPng } from "./share";
 
@@ -46,6 +46,7 @@ const ICONS = {
   settings: "M3 6h8M15 6h2M3 14h2M9 14h8M13 4v4M7 12v4",
   share: "M10 12V3M6.5 6.5 10 3l3.5 3.5M4 11v5h12v-5",
   back: "M12 4l-6 6 6 6",
+  info: "M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14M10 9.5v4M10 6.5v.01",
 };
 
 const color = (provider: string) => `var(--${provider})`;
@@ -157,7 +158,7 @@ function limitRow(provider: string, limit: Limit, readAt: number, showLeft: bool
 
 function usage(snapshot: Snapshot): Child[] {
   const days = lastDays(snapshot.today, range);
-  const rows = snapshot.usage.filter((r) => r.day >= days[0]!);
+  const { rows, activeMs } = period(snapshot, days[0]);
   const picker = h("div", { class: "segments", role: "group", "aria-label": "Period" },
     ...RANGES.map(([count, label]) => h("button", {
       id: `range-${count}`, "aria-pressed": String(range === count),
@@ -169,18 +170,19 @@ function usage(snapshot: Snapshot): Child[] {
   return [
     picker,
     h("section", {}, hero(rows, "tokens, cached input included"), range > 1 && chart(days, rows, providers)),
-    h("section", {}, stats(rows)),
+    h("section", {}, stats(rows, stat("Time worked", activeMs === null ? "Unavailable" : elapsed(activeMs)))),
     ...breakdown(rows, providers),
   ];
 }
 
 function lifetime(snapshot: Snapshot): Child[] {
-  const rows = snapshot.usage;
-  if (!rows.length) return [h("p", { class: "empty" }, "No usage collected yet.")];
+  const history = collected(snapshot);
+  if (!history) return [h("p", { class: "empty" }, "No usage collected yet.")];
   if (shared) return shareScreen(shared);
 
-  const { perDay, first, days, bars } = collected(rows, snapshot.today);
+  const { rows, perDay, first, days, bars } = history;
   const [busiest, most] = perDay[0]!;
+  const { activeMs } = period(snapshot);
   const providers = providersIn(snapshot, rows);
   const share = () => {
     shared = { canvas: drawShare(snapshot, providers), status: "" };
@@ -193,13 +195,16 @@ function lifetime(snapshot: Snapshot): Child[] {
       hero(rows, `tokens since ${dayLabel(first, true)}, cached input included`),
       chart(bars, rows, providers)),
     h("section", {}, stats(rows,
+      stat("Time worked", activeMs === null ? "Unavailable" : elapsed(activeMs), "The total time working with AI agents."),
+      stat("Time worked per day used", activeMs === null ? "Unavailable" : elapsed(activeMs / perDay.length),
+        "The average time working with AI agents on the days you used them."),
       stat("Days used", `${perDay.length} of ${days.length}`),
       stat("Average per day used", compact(sum(rows, tokens) / perDay.length)),
       stat("Busiest day", compact(most)),
       stat("Busiest date", dayLabel(busiest, true)))),
     ...breakdown(rows, providers),
     h("p", { class: "updated" },
-      "Starts with the oldest logs your agents still had when LLM Usage first ran. Everything since then is kept, even after an agent deletes its own logs."),
+      "Starts with the oldest logs your agents still had when LLM Usage first ran. Everything since then is kept, even after an agent deletes its own logs. Time worked counts only while agents were working: a pause of over 10 minutes counts for nothing, and agents running at the same time count once."),
   ];
 }
 
@@ -240,7 +245,16 @@ const providersIn = (snapshot: Snapshot, rows: UsageRow[]) =>
 const hero = (rows: UsageRow[], caption: string) =>
   h("div", {}, h("div", { class: "hero" }, compact(sum(rows, tokens))), h("div", { class: "muted" }, caption));
 
-const stat = (name: string, value: string) => h("div", {}, h("dt", {}, name), h("dd", {}, value));
+/** A figure and its name. `info` explains it in a tip shown on hover or keyboard focus. */
+function stat(name: string, value: string, info?: string): HTMLElement {
+  const id = `info-${name.toLowerCase().replace(/\W+/g, "-")}`;
+  const about = info
+    ? h("span", { class: "info" },
+      h("button", { type: "button", class: "info-button", "aria-label": `About ${name}`, "aria-describedby": id }, icon(ICONS.info)),
+      h("span", { id, class: "info-tip", role: "tooltip" }, info))
+    : null;
+  return h("div", { class: info ? "explained" : false }, h("dt", {}, name, about), h("dd", {}, value));
+}
 
 function stats(rows: UsageRow[], ...more: HTMLElement[]): HTMLElement {
   const cost = sum(rows, (r) => r.costUsd);
@@ -278,10 +292,7 @@ function models(rows: UsageRow[]): HTMLElement[] {
 function chart(bars: string[], rows: UsageRow[], providers: Provider[]): HTMLElement {
   const monthly = bars[0]!.length === 7;
   const label = monthly ? monthLabel : (day: string) => dayLabel(day);
-  const perBar = bars.map((bar) => {
-    const own = rows.filter((r) => r.day.startsWith(bar));
-    return { bar, parts: providers.map((p) => ({ p, count: sum(own.filter((r) => r.provider === p.id), tokens) })) };
-  });
+  const perBar = buckets(bars, rows, providers);
   const peak = niceCeiling(Math.max(...perBar.map((d) => sum(d.parts, (part) => part.count))));
   const tip = h("div", { class: "tip", hidden: true });
 
@@ -291,7 +302,7 @@ function chart(bars: string[], rows: UsageRow[], providers: Provider[]): HTMLEle
     const show = (event: Event) => {
       tip.replaceChildren(
         h("strong", {}, `${label(bar)}: ${total}`),
-        ...present.map(({ p, count }) => h("div", { class: "pair" }, h("span", {}, swatch(p.id), p.name), h("span", {}, compact(count)))));
+        ...present.map(({ provider: p, count }) => h("div", { class: "pair" }, h("span", {}, swatch(p.id), p.name), h("span", {}, compact(count)))));
       tip.hidden = false;
       const target = event.currentTarget as HTMLElement;
       const limit = target.parentElement!.clientWidth - tip.offsetWidth;
@@ -300,9 +311,9 @@ function chart(bars: string[], rows: UsageRow[], providers: Provider[]): HTMLEle
     const hide = () => { tip.hidden = true; };
     return h("div", {
       class: "column", role: "img", tabindex: 0,
-      "aria-label": `${label(bar)}: ${total} tokens. ${present.map(({ p, count }) => `${p.name} ${compact(count)}`).join(", ")}`,
+      "aria-label": `${label(bar)}: ${total} tokens. ${present.map(({ provider: p, count }) => `${p.name} ${compact(count)}`).join(", ")}`,
       onmouseenter: show, onmouseleave: hide, onfocus: show, onblur: hide,
-    }, ...present.map(({ p, count }) =>
+    }, ...present.map(({ provider: p, count }) =>
       h("div", { style: `height:${(count / peak) * 100}%;background:${color(p.id)}` })));
   };
 
@@ -370,10 +381,11 @@ document.addEventListener("keydown", (event) => {
 
 await listen<Snapshot>("snapshot", ({ payload }) => {
   data = payload;
-  refreshing = false;
+  refreshing = payload.refreshing;
   render();
 });
 data = await invoke<Snapshot>("snapshot");
+refreshing = data.refreshing;
 autostart = await invoke<boolean>("autostart");
 render();
 setInterval(render, 30_000); // Countdowns.

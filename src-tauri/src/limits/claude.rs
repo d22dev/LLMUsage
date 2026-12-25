@@ -22,7 +22,7 @@ pub fn check() -> Option<Check> {
         )),
         None => return None,
     };
-    Some(Check { live, logged })
+    Some(Check { live, logged, account: None })
 }
 
 fn fetch(oauth: &Value) -> Result<Reading, Failure> {

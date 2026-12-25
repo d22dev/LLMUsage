@@ -1,18 +1,18 @@
 //! GitHub Copilot's monthly allowances, read with the sign-in its editor plugins or `gh` keep.
 
-use std::process::{Command, Stdio};
+use std::{process::Command, time::Duration};
 
 use chrono::Utc;
 use serde_json::Value;
 
-use super::{Check, Extra, Failure, HOUR_MS, Limit, Reading, agent, json, number, parse_time, title_case, unreadable};
+use super::{Check, Extra, Failure, HOUR_MS, Limit, Reading, agent, json, number, parse_time, run, title_case, unreadable};
 use crate::paths;
 
 const APP: &str = "GitHub Copilot";
 
 pub fn check() -> Option<Check> {
     let token = plugin_token().or_else(cli_token)?;
-    Some(Check { live: fetch(&token), logged: None })
+    Some(Check { live: fetch(&token), logged: None, account: None })
 }
 
 /// `apps.json` maps "github.com:<app id>" to a sign-in; the older `hosts.json` maps "github.com".
@@ -30,17 +30,12 @@ fn plugin_token() -> Option<String> {
 
 fn cli_token() -> Option<String> {
     let mut command = Command::new("gh");
-    command
-        .args(["auth", "token", "--hostname", "github.com"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command.args(["auth", "token", "--hostname", "github.com"]);
+    let (status, stdout) = run(command, Duration::from_secs(10)).ok()?;
+    if !status.success() {
+        return None;
     }
-    let output = command.output().ok().filter(|o| o.status.success())?;
-    let token = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    let token = String::from_utf8(stdout).ok()?.trim().to_owned();
     (!token.is_empty()).then_some(token)
 }
 
@@ -101,7 +96,7 @@ fn map(body: &Value, now: i64) -> Option<Reading> {
         .collect();
     let plan = body["copilot_plan"].as_str().map(title_case);
     (plan.is_some() || !limits.is_empty())
-        .then_some(Reading { plan, limits, extras, read_at: now, problem: None })
+        .then_some(Reading { plan, limits, extras, read_at: now, ..Default::default() })
 }
 
 #[cfg(test)]

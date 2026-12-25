@@ -12,6 +12,7 @@ use std::{
     io::{ErrorKind, Write},
     sync::{
         Mutex, Once,
+        atomic::AtomicBool,
         mpsc::{Sender, channel},
     },
     time::Instant,
@@ -22,7 +23,7 @@ use tauri::{Manager, State, WindowEvent, webview::PageLoadEvent};
 use tauri_plugin_autostart::ManagerExt;
 
 use limits::Reading;
-use store::{Store, UsageRow};
+use store::{ActiveDay, Store, UsageRow};
 use worker::Command;
 
 /// Passed at login, when the app should start without opening its panel.
@@ -65,15 +66,20 @@ impl Default for Settings {
 pub struct Snapshot {
     providers: Vec<ProviderView>,
     usage: Vec<UsageRow>,
+    /// `None` when it couldn't be worked out, which is not the same as no time at all.
+    active_time: Option<Vec<ActiveDay>>,
     today: String,
     updated_at: i64,
     problems: Vec<String>,
     settings: Settings,
+    /// Whether limits are being read, or a refresh was asked for and has not started yet.
+    refreshing: bool,
 }
 
 pub struct AppState {
     snapshot: Mutex<Snapshot>,
     commands: Mutex<Sender<Command>>,
+    refresh_asked: AtomicBool,
     hidden_at: Mutex<Option<Instant>>,
 }
 
@@ -139,6 +145,7 @@ pub fn run() {
         .manage(AppState {
             snapshot: Mutex::default(),
             commands: Mutex::new(commands),
+            refresh_asked: AtomicBool::default(),
             hidden_at: Mutex::default(),
         })
         .invoke_handler(tauri::generate_handler![

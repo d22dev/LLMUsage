@@ -9,7 +9,13 @@ mod codex;
 mod copilot;
 mod cursor;
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    io::Read,
+    process::{Command, ExitStatus, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use chrono::Utc;
@@ -32,6 +38,9 @@ pub struct Reading {
     pub read_at: i64,
     /// Why this is not a live reading from the last check.
     pub problem: Option<String>,
+    /// Which sign-in this was read with, as in `Check`.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,6 +75,9 @@ struct Check {
     live: Result<Reading, Failure>,
     /// The agent's own last record of its limits, for when the live read fails.
     logged: Option<Reading>,
+    /// Which sign-in was read, for agents that can have several. A saved reading from another one
+    /// belongs to a different account, so it is never shown in place of this one.
+    account: Option<String>,
 }
 
 /// Checks run at most this often per provider, unless one asks to wait longer.
@@ -79,7 +91,13 @@ pub fn key(provider: &str) -> String {
 /// Reads every signed-in provider at once and saves the results.
 pub fn refresh(store: &Store, backoff: &mut Backoff) -> Result<()> {
     type Read = Box<dyn FnOnce() -> Option<Check> + Send>;
-    let codex_logged = store.get(crate::history::CODEX_RATE_LIMITS_KEY);
+    let codex_logged: Vec<_> = crate::paths::codex_homes()
+        .into_iter()
+        .map(|home| {
+            let logged = store.get(&crate::history::codex_logged_limits_key(&home));
+            (home, logged)
+        })
+        .collect();
     let reads: [(&'static str, Read); 5] = [
         ("claude", Box::new(claude::check)),
         ("codex", Box::new(move || codex::check(codex_logged))),
@@ -102,7 +120,10 @@ pub fn refresh(store: &Store, backoff: &mut Backoff) -> Result<()> {
         if let Err(Failure { retry_after_ms: Some(wait), .. }) = &check.live {
             backoff.0.insert(provider, now + wait);
         }
-        let previous = store.get::<Option<Reading>>(&key(provider)).flatten();
+        let previous = store
+            .get::<Option<Reading>>(&key(provider))
+            .flatten()
+            .filter(|previous| previous.account == check.account);
         store.set(&key(provider), &Some(settle(check, previous, now)))?;
     }
     Ok(())
@@ -111,7 +132,7 @@ pub fn refresh(store: &Store, backoff: &mut Backoff) -> Result<()> {
 /// A failed live read keeps the newest values known, and says why they are not live.
 fn settle(check: Check, previous: Option<Reading>, now: i64) -> Reading {
     let failure = match check.live {
-        Ok(reading) => return reading,
+        Ok(reading) => return Reading { account: check.account, ..reading },
         Err(failure) => failure,
     };
     let mut newest = match (previous, check.logged) {
@@ -132,7 +153,51 @@ fn settle(check: Check, previous: Option<Reading>, now: i64) -> Reading {
         (None, logged) => logged.unwrap_or_default(),
     };
     newest.problem = Some(failure.message);
+    newest.account = check.account;
     newest
+}
+
+#[derive(Debug, PartialEq)]
+enum RunError {
+    NotStarted,
+    TooSlow,
+}
+
+/// Runs a command with no window and no input, and returns how it exited and what it printed. Its
+/// output is read while it runs, so a long answer cannot fill the pipe and stall it. If it takes
+/// longer than `timeout` it is stopped, so a stuck command cannot hold up the other checks.
+fn run(mut command: Command, timeout: Duration) -> Result<(ExitStatus, Vec<u8>), RunError> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn().map_err(|_| RunError::NotStarted)?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let (sender, output) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        let _ = sender.send(bytes);
+    });
+    let deadline = Instant::now() + timeout;
+    let stop = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+        RunError::TooSlow
+    };
+    // The output ends when the command closes it, which is normally when it exits.
+    let Ok(bytes) = output.recv_timeout(timeout) else {
+        return Err(stop(&mut child));
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok((status, bytes)),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => return Err(stop(&mut child)),
+        }
+    }
 }
 
 fn agent() -> ureq::Agent {
@@ -246,12 +311,47 @@ mod tests {
     #[test]
     fn a_failed_read_keeps_the_newest_values() {
         let fail = || Err(Failure::new("offline"));
-        let check = Check { live: fail(), logged: Some(reading(5, None)) };
+        let check = Check { live: fail(), logged: Some(reading(5, None)), account: None };
         assert_eq!(settle(check, Some(reading(9, None)), 10).read_at, 9);
 
-        let check = Check { live: fail(), logged: Some(reading(12, None)) };
+        let check = Check { live: fail(), logged: Some(reading(12, None)), account: None };
         let kept = settle(check, Some(reading(9, Some(99))), 10);
         assert_eq!((kept.read_at, kept.limits[0].resets_at), (12, Some(99)));
         assert_eq!(kept.problem.as_deref(), Some("offline"));
+    }
+
+    fn shell(script: &str) -> Command {
+        let mut command;
+        if cfg!(windows) {
+            command = Command::new("powershell");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        } else {
+            command = Command::new("sh");
+            command.args(["-c", script]);
+        }
+        command
+    }
+
+    #[test]
+    fn a_command_that_never_answers_is_stopped() {
+        let started = Instant::now();
+        let never = if cfg!(windows) { "Start-Sleep -Seconds 60" } else { "sleep 60" };
+        assert_eq!(run(shell(never), Duration::from_secs(3)).unwrap_err(), RunError::TooSlow);
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_long_answer_is_read_in_full() {
+        // Much more than a pipe holds, so the command would stall if nobody read it until it exited.
+        let long = if cfg!(windows) { "[Console]::Out.Write('x' * 2000000)" } else { "head -c 2000000 /dev/zero | tr '\\0' x" };
+        let (status, stdout) = run(shell(long), Duration::from_secs(30)).unwrap();
+        assert!(status.success());
+        assert_eq!(stdout.len(), 2_000_000);
+    }
+
+    #[test]
+    fn a_missing_command_is_reported() {
+        let missing = Command::new("llmusage-no-such-command");
+        assert_eq!(run(missing, Duration::from_secs(3)).unwrap_err(), RunError::NotStarted);
     }
 }

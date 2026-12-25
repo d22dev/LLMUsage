@@ -1,14 +1,14 @@
 /** The picture of lifetime usage people can share. It has totals only: no names, paths or plans. */
 
-import { type Provider, type Snapshot, collected, compact, dayLabel, sum, tokens, totals } from "./data";
+import { type Provider, type Snapshot, buckets, collected, compact, dayLabel, elapsed, period, sum, tokens, totals } from "./data";
 
 const WIDTH = 1600;
 const HEIGHT = 900;
 const EDGE = 90;
 
+/** Only called when there is usage to show. */
 export function drawShare(snapshot: Snapshot, providers: Provider[]): HTMLCanvasElement {
-  const rows = snapshot.usage;
-  const { first, days, perDay, bars } = collected(rows, snapshot.today);
+  const { rows, first, days, perDay, bars } = collected(snapshot)!;
   const total = sum(rows, tokens);
   const shares = providers
     .map((p) => ({ ...p, count: sum(rows.filter((r) => r.provider === p.id), tokens) }))
@@ -52,24 +52,31 @@ export function drawShare(snapshot: Snapshot, providers: Provider[]): HTMLCanvas
   text(compact(total), EDGE - 8, 335, "700 220px");
   text("tokens, cached input included", EDGE, 395, "400 34px", "ink-2");
 
-  const stats = [
+  const { activeMs } = period(snapshot);
+  const stats: [name: string, value: string, note?: string][] = [
+    // Left out, rather than shown as unavailable, if it couldn't be worked out.
+    ...(activeMs === null ? [] : [["Time worked", elapsed(activeMs), "The total time working with AI agents."] as [string, string, string]]),
     ["Model calls", sum(rows, (r) => r.requests).toLocaleString("en")],
     ["Days used", `${perDay.length} of ${days.length}`],
     ["Busiest day", compact(perDay[0]![1])],
     ["Top model", topModel],
   ];
-  stats.forEach(([name, value], i) => {
-    const y = 210 + i * 62;
-    text(name!, 940, y, "400 30px", "ink-2");
-    text(value!, WIDTH - EDGE, y, "600 32px", "ink", "right", 370);
-  });
+  // Five rows and one note end above the chart at 460.
+  let y = 200;
+  for (const [name, value, note] of stats) {
+    text(name, 940, y, "400 30px", "ink-2");
+    text(value, WIDTH - EDGE, y, "600 32px", "ink", "right", 370);
+    if (note) {
+      text(note, 940, y + 26, "400 17px", "ink-2", "left", WIDTH - EDGE - 940);
+      y += 22;
+    }
+    y += 54;
+  }
 
   // Bars over time, stacked in the same order as the panel's chart.
   const [top, base] = [460, 710];
-  const perBar = bars.map((bar) => {
-    const own = rows.filter((r) => r.day.startsWith(bar));
-    return providers.map((p) => ({ id: p.id, count: sum(own.filter((r) => r.provider === p.id), tokens) })).filter((p) => p.count > 0);
-  });
+  const perBar = buckets(bars, rows, providers).map(({ parts }) =>
+    parts.filter((part) => part.count > 0).map(({ provider, count }) => ({ id: provider.id, count })));
   const peak = Math.max(...perBar.map((parts) => sum(parts, (p) => p.count)));
   const slot = (WIDTH - 2 * EDGE) / bars.length;
   const gap = Math.min(20, slot * 0.25);

@@ -18,7 +18,7 @@ pub fn check() -> Option<Check> {
     };
     let token = value("cursorAuth/accessToken")?;
     let plan = value("cursorAuth/stripeMembershipType").map(|p| title_case(&p));
-    Some(Check { live: fetch(&token, plan), logged: None })
+    Some(Check { live: fetch(&token, plan), logged: None, account: None })
 }
 
 fn fetch(token: &str, plan: Option<String>) -> Result<Reading, Failure> {

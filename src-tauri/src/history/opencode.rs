@@ -112,6 +112,7 @@ fn event(id: String, reply: Reply) -> Option<Event> {
         surface: "CLI or desktop".to_owned(),
         model: reply.model.map(|m| m.id).or(reply.model_id)?,
         ts_ms: reply.time.created,
+        timed: true,
         input: tokens.input,
         cache_read: tokens.cache.read,
         cache_write: tokens.cache.write,

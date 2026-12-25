@@ -71,6 +71,7 @@ fn parse(line: &[u8], surface: Option<&str>) -> Option<Event> {
         surface: surface.map_or_else(|| surface_name(line.entrypoint.as_deref()), str::to_owned),
         model,
         ts_ms: parse_ts(&line.timestamp?)?,
+        timed: true,
         input: usage.input_tokens,
         cache_read: usage.cache_read_input_tokens.unwrap_or(0),
         cache_write: usage.cache_creation_input_tokens.unwrap_or(0),

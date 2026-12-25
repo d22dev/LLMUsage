@@ -1,22 +1,18 @@
 //! Gemini limits, from Google's own `agy` CLI. They are shared with the Antigravity desktop app.
 
-use std::{
-    path::PathBuf,
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, process::Command, time::Duration};
 
 use chrono::Utc;
 use serde_json::Value;
 
-use super::{Check, Failure, Limit, Reading, SESSION_MS, WEEK_MS, number, parse_time, unreadable};
+use super::{Check, Failure, Limit, Reading, RunError, SESSION_MS, WEEK_MS, number, parse_time, run, unreadable};
 use crate::paths;
 
 const APP: &str = "Antigravity";
 
 pub fn check() -> Option<Check> {
     let program = find_cli()?;
-    Some(Check { live: fetch(program), logged: None })
+    Some(Check { live: fetch(program), logged: None, account: None })
 }
 
 fn find_cli() -> Option<PathBuf> {
@@ -31,30 +27,12 @@ fn find_cli() -> Option<PathBuf> {
 
 fn fetch(program: PathBuf) -> Result<Reading, Failure> {
     let mut command = Command::new(program);
-    command
-        .args(["usage", "--json"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|_| Failure::new("Couldn't start the Antigravity CLI."))?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while matches!(child.try_wait(), Ok(None)) {
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Failure::new("The Antigravity CLI took too long to answer."));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let output = child.wait_with_output().map_err(|_| unreadable(APP))?;
-    let body: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
+    command.args(["usage", "--json"]);
+    let (_, stdout) = run(command, Duration::from_secs(30)).map_err(|error| match error {
+        RunError::NotStarted => Failure::new("Couldn't start the Antigravity CLI."),
+        RunError::TooSlow => Failure::new("The Antigravity CLI took too long to answer."),
+    })?;
+    let body: Value = serde_json::from_slice(&stdout).map_err(|_| {
         Failure::new("The Antigravity CLI gave no usage. Run agy to sign in or update it.")
     })?;
     map(&body, Utc::now().timestamp_millis()).ok_or_else(|| unreadable(APP))

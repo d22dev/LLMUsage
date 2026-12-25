@@ -1,22 +1,28 @@
 //! Codex's limits cover the ChatGPT account across the CLI, the desktop app, and IDEs.
 
+use std::path::PathBuf;
+
 use chrono::Utc;
 use serde_json::Value;
 
 use super::{Check, Extra, Failure, Limit, Reading, agent, expired, json, jwt_expired, number, title_case, unreadable, window_name};
-use crate::paths;
 
 const APP: &str = "Codex";
 
-pub fn check(logged: Option<(i64, Value)>) -> Option<Check> {
-    let tokens = paths::codex_homes().into_iter().find_map(|home| {
+/// Reads the first Codex home that is signed in. `logged` holds each home's newest logged limits, and
+/// only that home's are used, since another home can be signed in to a different account.
+pub fn check(logged: Vec<(PathBuf, Option<(i64, Value)>)>) -> Option<Check> {
+    let (home, tokens, logged) = logged.into_iter().find_map(|(home, logged)| {
         let text = std::fs::read_to_string(home.join("auth.json")).ok()?;
         let tokens = serde_json::from_str::<Value>(&text).ok()?["tokens"].take();
-        tokens["access_token"].is_string().then_some(tokens)
-    });
-    // An API key has no plan limits, and old logged ones no longer apply without a sign-in.
-    let tokens = tokens?;
-    Some(Check { live: fetch(&tokens), logged: logged.and_then(|(at, limits)| map_logged(at, &limits)) })
+        // An API key has no plan limits, and old logged ones no longer apply without a sign-in.
+        tokens["access_token"].is_string().then_some((home, tokens, logged))
+    })?;
+    Some(Check {
+        live: fetch(&tokens),
+        logged: logged.and_then(|(at, limits)| map_logged(at, &limits)),
+        account: Some(home.display().to_string()),
+    })
 }
 
 fn fetch(tokens: &Value) -> Result<Reading, Failure> {
@@ -54,7 +60,7 @@ fn map(body: &Value, now: i64) -> Option<Reading> {
     }
     let plan = body["plan_type"].as_str().map(title_case);
     (plan.is_some() || !limits.is_empty())
-        .then_some(Reading { plan, limits, extras, read_at: now, problem: None })
+        .then_some(Reading { plan, limits, extras, read_at: now, ..Default::default() })
 }
 
 fn windows(rate_limit: &Value, prefix: &str) -> Vec<Limit> {
@@ -112,6 +118,27 @@ mod tests {
         assert_eq!(names, ["Session", "Weekly", "Spark session"]);
         assert_eq!(reading.limits[1].resets_at, Some(1_798_334_252_000));
         assert_eq!(reading.extras.len(), 2);
+    }
+
+    #[test]
+    fn uses_only_the_signed_in_homes_logged_limits() {
+        let root = std::env::temp_dir().join(format!("llmusage-codex-homes-{}", std::process::id()));
+        let (work, personal) = (root.join(".codex-work"), root.join(".codex"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&personal).unwrap();
+        // An expired sign-in fails without going online. Its payload is {"exp":1}.
+        let auth = json!({"tokens": {"access_token": "x.eyJleHAiOjF9.y"}});
+        std::fs::write(personal.join("auth.json"), auth.to_string()).unwrap();
+        let window = |used: f64| json!({"primary": {"used_percent": used, "window_minutes": 300, "resets_at": 5}});
+        // The other home, signed out here, logged a newer reading that belongs to its own account.
+        let logged = vec![(work, Some((200, window(90.0)))), (personal.clone(), Some((100, window(10.0))))];
+
+        let check = check(logged).unwrap();
+        assert!(check.live.is_err());
+        assert_eq!(check.account, Some(personal.display().to_string()));
+        let logged = check.logged.unwrap();
+        assert_eq!((logged.read_at, logged.limits[0].used_percent), (100, 10.0));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

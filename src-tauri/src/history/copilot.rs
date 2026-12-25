@@ -108,12 +108,13 @@ fn parse(state: &mut State, session: &str, line: &[u8], out: &mut Vec<Event>) {
                 None => format!("copilot:{session}:{id}"),
             };
             let model = record.model.unwrap_or_else(|| "unknown".to_owned());
-            out.push(event(key, model, ts_ms, &record.tokens));
+            out.push(event(key, model, ts_ms, true, &record.tokens));
         }
         "session.shutdown" if !state.has_records => {
             for (model, metrics) in data.model_metrics {
                 if let Some(tokens) = metrics.usage {
-                    out.push(event(format!("copilot:{session}:{id}:{model}"), model, ts_ms, &tokens));
+                    // A whole session's total, logged when it ended, so not the time of any call.
+                    out.push(event(format!("copilot:{session}:{id}:{model}"), model, ts_ms, false, &tokens));
                 }
             }
         }
@@ -121,13 +122,14 @@ fn parse(state: &mut State, session: &str, line: &[u8], out: &mut Vec<Event>) {
     }
 }
 
-fn event(key: String, model: String, ts_ms: i64, tokens: &Tokens) -> Event {
+fn event(key: String, model: String, ts_ms: i64, timed: bool, tokens: &Tokens) -> Event {
     Event {
         key,
         provider: "copilot",
         surface: "CLI".to_owned(),
         model,
         ts_ms,
+        timed,
         input: tokens
             .input_tokens
             .saturating_sub(tokens.cache_read_tokens + tokens.cache_write_tokens),
@@ -150,11 +152,13 @@ mod tests {
         let mut out = Vec::new();
         parse(&mut State::default(), "s", SHUTDOWN.as_bytes(), &mut out);
         assert_eq!((out[0].input, out[0].cache_read, out[0].output), (70, 10, 50));
+        assert!(!out[0].timed, "a session total is not the time of a call");
 
         let (mut state, mut out) = (State::default(), Vec::new());
         parse(&mut state, "s", RECORD.as_bytes(), &mut out);
         parse(&mut state, "s", SHUTDOWN.as_bytes(), &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].key, "copilot:s:1");
+        assert!(out[0].timed);
     }
 }

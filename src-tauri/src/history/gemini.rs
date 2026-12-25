@@ -70,6 +70,7 @@ fn event(message: Message) -> Option<Event> {
         surface: "CLI".to_owned(),
         model: message.model.unwrap_or_else(|| "unknown".to_owned()),
         ts_ms: parse_ts(&message.timestamp)?,
+        timed: true,
         input: tokens.input.saturating_sub(tokens.cached) + tokens.tool,
         cache_read: tokens.cached,
         cache_write: 0,

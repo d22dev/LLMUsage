@@ -1,18 +1,23 @@
 //! Codex writes one rollout file per thread from the CLI, the desktop app, and IDEs, and names the
 //! surface in `originator`.
 
+use std::path::Path;
+
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{contains, files, parse_ts, scan_jsonl};
+use super::{contains, files, parse_ts, read_jsonl};
 use crate::{
     paths,
     store::{Event, Store},
 };
 
-/// The newest rate limits Codex logged, as `(timestamp_ms, rate_limits)`. Used when a live read fails.
-pub const RATE_LIMITS_KEY: &str = "codex_logged_rate_limits";
+/// Where the newest rate limits logged in a Codex home are kept, as `(timestamp_ms, rate_limits)`.
+/// Used when a live read fails. Each home can be signed in to a different account, so each has its own.
+pub fn logged_limits_key(home: &Path) -> String {
+    format!("codex_logged_rate_limits:{}", home.display())
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct State {
@@ -69,21 +74,27 @@ struct Tokens {
 }
 
 pub fn collect(store: &mut Store) -> Result<()> {
-    let mut newest: Option<(i64, Value)> = store.get(RATE_LIMITS_KEY);
-    let logged = newest.as_ref().map(|(ts, _)| *ts);
     for home in paths::codex_homes() {
+        let key = logged_limits_key(&home);
+        let mut newest: Option<(i64, Value)> = store.get(&key);
         for folder in ["sessions", "archived_sessions"] {
             for path in files(&home.join(folder), &["jsonl"]) {
-                scan_jsonl(store, &path, |state: &mut State, line, out| {
+                let saved = newest.as_ref().map(|(ts, _)| *ts);
+                let Some(read) = read_jsonl(store, &path, |state: &mut State, line, out| {
                     parse(state, line, out, &mut newest)
-                })?;
+                })?
+                else {
+                    continue;
+                };
+                // Newer limits are saved with the read position past them, so neither goes without the other.
+                match &newest {
+                    Some(limits) if Some(limits.0) != saved => {
+                        store.commit_file_and_set(&read.path, &read.file, &read.events, &key, limits)?
+                    }
+                    _ => store.commit_file(&read.path, &read.file, &read.events)?,
+                }
             }
         }
-    }
-    if let Some(limits) = newest
-        && Some(limits.0) != logged
-    {
-        store.set(RATE_LIMITS_KEY, &limits)?;
     }
     Ok(())
 }
@@ -152,6 +163,7 @@ fn event(state: &State, key: String, model: String, ts_ms: i64, usage: &Tokens) 
         surface: state.surface.clone(),
         model,
         ts_ms,
+        timed: true,
         input: usage.input_tokens.saturating_sub(cached),
         cache_read: usage.cached_input_tokens,
         cache_write: usage.cache_write_input_tokens,
